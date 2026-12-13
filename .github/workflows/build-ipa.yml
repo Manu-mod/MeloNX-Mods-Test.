@@ -5,14 +5,69 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-26
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Inspect C# build setup in Xcode project
+      - name: Setup .NET 8.0
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Add ModLoader debug logs
         run: |
-          grep -n "shellScript" src/MeloNX/MeloNX.xcodeproj/project.pbxproj || true
-          find src/MeloNX -maxdepth 4 \( -name "*.dylib" -o -name "*.a" -o -name "*.framework" \) || true
-          cat src/MeloNX/MeloNX.xcconfig || true
-          find src -maxdepth 3 -name "*.csproj" || true
+          python3 - <<'EOF'
+          path = "src/Ryujinx.HLE/HOS/ModLoader.cs"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          old_find = "contentsDir.EnumerateDirectories(applicationId, _dirEnumOptions).FirstOrDefault();"
+          new_find = (
+              "var _found = contentsDir.EnumerateDirectories(applicationId, _dirEnumOptions).FirstOrDefault();\n"
+              "            Logger.Info?.Print(LogClass.ModLoader, $\"FindApplicationDir: contents='{contentsDir.FullName}', appId='{applicationId}', found='{_found?.FullName ?? \"NULL\"}'\");\n"
+              "            return _found;"
+          )
+          assert old_find in text, "No se encontro FindApplicationDir"
+          text = text.replace("return " + old_find, new_find, 1)
+
+          old_loop = "foreach (DirectoryInfo modDir in dir.EnumerateDirectories())\n            {"
+          new_loop = old_loop + "\n                Logger.Info?.Print(LogClass.ModLoader, $\"Scanning modDir: '{modDir.FullName}'\");"
+          if old_loop in text:
+              text = text.replace(old_loop, new_loop, 1)
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(text)
+          EOF
+
+      - name: Publish Ryujinx.Headless.SDL2 (ios-arm64)
+        run: |
+          dotnet publish src/Ryujinx.Headless.SDL2/Ryujinx.Headless.SDL2.csproj \
+            -c Release \
+            -r ios-arm64 \
+            --self-contained true
+
+      - name: Build Xcode archive (unsigned)
+        run: |
+          xcodebuild \
+            -project src/MeloNX/MeloNX.xcodeproj \
+            -scheme MeloNX \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/MeloNX.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            archive
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R "$RUNNER_TEMP/MeloNX.xcarchive/Products/Applications/"*.app Payload/
+          zip -r MeloNX-ModLogs.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeloNX-ModLogs-IPA
+          path: MeloNX-ModLogs.ipa
