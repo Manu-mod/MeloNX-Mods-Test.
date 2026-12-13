@@ -1,4 +1,4 @@
-name: Build MeloNX IPA (Mod Logs)
+IPA (Mod Logs)
 
 on:
   workflow_dispatch:
